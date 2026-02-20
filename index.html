@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Vokabel-Trainer Pro</title>
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@4/dist/tesseract.min.js"></script>
+    <style>
+        :root { 
+            --primary: #3498db; 
+            --success: #2ecc71; 
+            --error: #e74c3c; 
+            --bg: #f8f9fa; 
+            --text: #2c3e50;
+        }
+        
+        body { 
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; 
+            background: var(--bg); 
+            color: var(--text);
+            display: flex; 
+            justify-content: center; 
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+        }
+
+        .container { 
+            background: white; 
+            padding: 2.5rem; 
+            border-radius: 15px; 
+            box-shadow: 0 10px 25px rgba(0,0,0,0.1); 
+            width: 100%; 
+            max-width: 500px; 
+            text-align: center; 
+        }
+
+        .hidden { display: none; }
+        
+        /* Buttons */
+        button { 
+            padding: 15px 25px; 
+            border: none; 
+            border-radius: 10px; 
+            cursor: pointer; 
+            font-size: 1rem; 
+            font-weight: bold;
+            transition: transform 0.2s, opacity 0.2s; 
+            margin: 10px; 
+        }
+
+        button:active { transform: scale(0.98); }
+
+        .btn-main { background: var(--primary); color: white; width: 100%; font-size: 1.2rem; }
+        .btn-correct { background: var(--success); color: white; flex: 1; }
+        .btn-wrong { background: var(--error); color: white; flex: 1; }
+
+        /* Timer Bar */
+        .timer-container { 
+            width: 100%; 
+            height: 12px; 
+            background: #eee; 
+            border-radius: 6px; 
+            margin: 25px 0; 
+            overflow: hidden; 
+        }
+        .timer-bar { 
+            height: 100%; 
+            background: var(--primary); 
+            width: 100%; 
+        }
+
+        /* Vokabel Anzeige */
+        .word-display { 
+            font-size: 2.8rem; 
+            margin: 30px 0; 
+            font-weight: 800; 
+            min-height: 100px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            color: var(--primary);
+        }
+
+        .stats { 
+            margin-top: 30px; 
+            padding-top: 20px;
+            border-top: 1px solid #eee;
+            font-size: 1rem; 
+            display: flex;
+            justify-content: space-around;
+        }
+
+        #status-msg { color: var(--primary); font-weight: bold; margin-top: 15px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div id="setup-area">
+        <h1>Vokabel-Trainer</h1>
+        <p>Bild (OCR) oder CSV-Datei importieren</p>
+        <input type="file" id="file-input" class="hidden" accept="image/*,.csv,.txt">
+        <button class="btn-main" onclick="document.getElementById('file-input').click()">Datei auswählen</button>
+        <p id="status-msg"></p>
+    </div>
+
+    <div id="learn-area" class="hidden">
+        <div id="phase-preview">
+            <div class="word-display" id="german-word" title="Klicken zum Starten">-</div>
+            <p>Tippe auf das Wort, um die Antwort zu prüfen</p>
+        </div>
+
+        <div id="phase-quiz" class="hidden">
+            <div class="word-display" id="english-word">?</div>
+            <div class="timer-container">
+                <div id="bar" class="timer-bar"></div>
+            </div>
+            <div style="display:flex; gap: 10px;">
+                <button class="btn-wrong" onclick="handleAnswer(false)">Falsch</button>
+                <button class="btn-correct" onclick="handleAnswer(true)">Richtig</button>
+            </div>
+        </div>
+
+        <div class="stats">
+            <div>✅ <span id="stat-right">0</span></div>
+            <div>❌ <span id="stat-wrong">0</span></div>
+            <div>Remaining: <span id="stat-left">0</span></div>
+        </div>
+    </div>
+</div>
+
+<script>
+    let vocabulary = [];
+    let correctCount = 0;
+    let wrongCount = 0;
+    let timerInterval;
+
+    const fileInput = document.getElementById('file-input');
+    const statusMsg = document.getElementById('status-msg');
+
+    // Datei-Upload & Analyse
+    fileInput.addEventListener('change', async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+
+        statusMsg.innerText = "Lade Datei...";
+        
+        if (file.type.startsWith('image/')) {
+            statusMsg.innerText = "Analysiere Bild (bitte warten)...";
+            const worker = await Tesseract.createWorker('deu+eng');
+            const { data: { text } } = await worker.recognize(file);
+            await worker.terminate();
+            processRawText(text);
+        } else {
+            const reader = new FileReader();
+            reader.onload = (e) => processRawText(e.target.result);
+            reader.readAsText(file);
+        }
+    });
+
+    // Spezialisierte Vokabel-Erkennung
+    function processRawText(rawText) {
+        // 1. Lautsprache entfernen: Löscht alles zwischen /.../ oder [...]
+        let cleanText = rawText.replace(/[\/\[].*?[\/\]]/g, "");
+
+        // 2. Zeilenweise verarbeiten
+        const lines = cleanText.split('\n');
+        vocabulary = [];
+
+        lines.forEach(line => {
+            // Trennung bei Semikolon, Tab oder mind. 2 Leerzeichen
+            let parts = line.split(/[;\t]| {2,}/).map(p => p.trim()).filter(p => p.length > 0);
+
+            // Spalte 1: EN, Spalte 2: DE (Spalte 3 wird ignoriert)
+            if (parts.length >= 2) {
+                vocabulary.push({
+                    en: parts[0],
+                    de: parts[1]
+                });
+            }
+        });
+
+        if (vocabulary.length > 0) {
+            startLearning();
+        } else {
+            statusMsg.innerText = "Fehler: Keine Vokabel-Struktur erkannt.";
+        }
+    }
+
+    function startLearning() {
+        document.getElementById('setup-area').classList.add('hidden');
+        document.getElementById('learn-area').classList.remove('hidden');
+        showNextWord();
+    }
+
+    function showNextWord() {
+        if (vocabulary.length === 0) {
+            alert(`Training beendet!\nStatus: ${correctCount} Richtig, ${wrongCount} Falsch.`);
+            location.reload();
+            return;
+        }
+        updateStats();
+        document.getElementById('phase-preview').classList.remove('hidden');
+        document.getElementById('phase-quiz').classList.add('hidden');
+        document.getElementById('german-word').innerText = vocabulary[0].de;
+        document.getElementById('german-word').onclick = startQuizPhase;
+    }
+
+    function startQuizPhase() {
+        document.getElementById('phase-preview').classList.add('hidden');
+        document.getElementById('phase-quiz').classList.remove('hidden');
+        document.getElementById('english-word').innerText = vocabulary[0].en;
+        
+        // Timer Animation
+        const bar = document.getElementById('bar');
+        bar.style.transition = 'none';
+        bar.style.width = '100%';
+        
+        setTimeout(() => {
+            bar.style.transition = 'width 7s linear';
+            bar.style.width = '0%';
+        }, 50);
+
+        // Nach 7 Sekunden automatisch als "Falsch" werten
+        timerInterval = setTimeout(() => {
+            handleAnswer(false);
+        }, 7050);
+    }
+
+    function handleAnswer(isCorrect) {
+        clearTimeout(timerInterval);
+        const currentCard = vocabulary.shift();
+
+        if (isCorrect) {
+            correctCount++;
+        } else {
+            wrongCount++;
+            vocabulary.push(currentCard); // Wiederholung am Ende
+        }
+
+        updateStats();
+        showNextWord();
+    }
+
+    function updateStats() {
+        document.getElementById('stat-right').innerText = correctCount;
+        document.getElementById('stat-wrong').innerText = wrongCount;
+        document.getElementById('stat-left').innerText = vocabulary.length;
+    }
+</script>
+
+</body>
+</html>
